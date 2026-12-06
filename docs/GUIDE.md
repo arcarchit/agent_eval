@@ -225,6 +225,21 @@ def test_direct_harness(tmp_path):
 ```
 Run `python -m pytest worker/tests`, then one real prompt with `cli.py --harness direct "..."`.
 
+**A harness in 10 lines: a new prompting strategy.** When the agent loop stays the same and only the instructions
+change, subclass the baseline and override `system_prompt()`. The tool loop, error handling and trace come for free:
+```python
+# worker/harnesses/concise.py
+from harnesses.baseline import BaselineHarness
+
+
+class ConciseHarness(BaselineHarness):
+    name = "concise"
+
+    def system_prompt(self, config, tools):
+        return super().system_prompt(config, tools) + "\nUse as few tool calls as possible. Never explain, just act."
+```
+Register it (step 2 above), and compare it against `baseline` with configs that differ only in `harness`.
+
 **Wrapping an existing framework** (LangGraph, OpenAI Agents SDK, smolagents, …) follows the same pattern:
 1. Build the framework's agent from `config`, pointing its model client at `model.base_url` and `model.api_key`.
 2. Point its working directory or state at `workspace` / `home`.
@@ -274,4 +289,5 @@ Before trusting a task graded by `llm_judge`, check the judge against human labe
 | A config stops after a few trials, with the trials "stopped" | Circuit breaker: its first 3 trials all errored | Open one errored trial to see the message |
 | `service "evals" is not running` | `docker compose exec` needs a running container | `docker compose up -d`, or use `docker compose run --rm evals ...` |
 | Every answer fails exact match | The model ignores the JSON format | Open a trial: the grader reasoning shows `(no JSON found, used whole reply)` |
+| No network, or OpenRouter is down, during a demo | Nothing on your side | `python3 scripts/fake_model_server.py` and the `offline-fake` model in `models.yaml`. Same pipeline, canned answers |
 | Editor: `Import "run_agent" could not be resolved` | Hermes lives in its own virtualenv | Harmless. Select `~/hermes-agent/.venv` as the interpreter to clear it |
