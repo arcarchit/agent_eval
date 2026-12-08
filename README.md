@@ -53,7 +53,9 @@ judge_validation/   hand-labelled answers for checking the LLM judge
 ## Tests
 
 ```bash
-python -m pytest worker/tests        # 23 tests: graders, harnesses, isolation, provider errors, failure rules, truncation, judge
+uv run --no-project --with-requirements worker/requirements.txt python -m pytest worker/tests   # 23 tests
+# (graders, harnesses, isolation, provider errors, failure rules, truncation, judge). uv builds a throwaway env with
+# worker/requirements.txt, so nothing is installed globally. Add `-k <name>` to run matching tests only.
 cd api && npm test                   # 12 tests: statistics, config versioning, runner retry/timeout/crash/resume/cancel/breaker
 ```
 The tests use a fake model and a fake worker, so they need no API key.

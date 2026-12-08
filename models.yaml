@@ -91,3 +91,11 @@ models:
   #   base_url: http://host.docker.internal:11434/v1
   #   api_key_env: OLLAMA_API_KEY        # Ollama ignores the key; set OLLAMA_API_KEY=ollama in .env
   #   price_per_mtok: { input: 0, output: 0 }
+
+  # ---- Offline demo/debug: no network, no key, no cost. Start `python3 scripts/fake_model_server.py`, then
+  # uncomment. Every answer is the same canned reply, so it shows the pipeline working, not model quality.
+  # offline-fake:
+  #   provider_model: fake/model
+  #   base_url: http://127.0.0.1:8765/v1          # from inside Docker use http://host.docker.internal:8765/v1
+  #   api_key_env: OFFLINE_FAKE_KEY               # any value; set OFFLINE_FAKE_KEY=x in .env
+  #   price_per_mtok: { input: 0, output: 0 }

@@ -184,13 +184,17 @@ def test_extract_answer():
 
 # ---------- provider errors are never graded ----------
 def test_baseline_out_of_credits_is_provider_error(tmp_path):
-    import types
     import openai
     from common import ProviderError
 
+    try:  # the HTTP library the installed OpenAI SDK uses: httpx2 in newer versions, httpx in older ones
+        import httpx2 as http
+    except ImportError:
+        import httpx as http
+
     class Broke(FakeClient):
         def create(self, **kw):
-            resp = types.SimpleNamespace(status_code=402, headers={}, request=None)
+            resp = http.Response(402, request=http.Request("POST", "https://openrouter.example/v1/chat/completions"))
             raise openai.APIStatusError("Insufficient credits", response=resp, body=None)
 
     h = FakeBaseline([])

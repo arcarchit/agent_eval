@@ -89,11 +89,7 @@ class BaselineHarness(Harness):
         tools = Tools(config, workspace, home, trace)
         trace.available_tools = [s["function"]["name"] for s in tools.schemas]
         client = self.make_client(model)
-        system = "You are a helpful agent. Use tools when useful. Finish with a short final answer."
-        if tools.skills:
-            system += "\nAvailable skills (read with read_skill): " + ", ".join(tools.skills)
-        if config.get("memory"):
-            system += "\nYou have persistent memory (memory_read / memory_write) shared across sessions."
+        system = self.system_prompt(config, tools)
 
         for i, message in enumerate(sessions(task)):
             trace.add("session_start", index=i)
@@ -101,6 +97,16 @@ class BaselineHarness(Harness):
             trace.final_answer = self._session(client, model, config, system, message, tools, trace)
             trace.add("session_end", index=i, stop_reason=trace.stop_reason)
         return trace
+
+    def system_prompt(self, config: dict, tools: Tools) -> str:
+        """The agent's instructions. A new prompting strategy can be a new harness that overrides only this
+        (see docs/GUIDE.md §5, "A harness in 10 lines")."""
+        system = "You are a helpful agent. Use tools when useful. Finish with a short final answer."
+        if tools.skills:
+            system += "\nAvailable skills (read with read_skill): " + ", ".join(tools.skills)
+        if config.get("memory"):
+            system += "\nYou have persistent memory (memory_read / memory_write) shared across sessions."
+        return system
 
     def make_client(self, model: Model):  # overridden in tests with a fake client
         return openai.OpenAI(base_url=model.base_url, api_key=model.api_key, max_retries=2)

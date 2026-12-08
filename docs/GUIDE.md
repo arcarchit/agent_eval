@@ -5,9 +5,10 @@
 3. [Add a task](#3-add-a-task)
 4. [Add a model](#4-add-a-model)
 5. [Add a harness](#5-add-a-harness)
-6. [Add a skill](#6-add-a-skill)
-7. [Validate the LLM judge](#7-validate-the-llm-judge)
-8. [Troubleshooting](#8-troubleshooting)
+6. [Add a tool](#6-add-a-tool)
+7. [Add a skill](#7-add-a-skill)
+8. [Validate the LLM judge](#8-validate-the-llm-judge)
+9. [Troubleshooting](#9-troubleshooting)
 
 API details are in [API.md](API.md). What the platform can and cannot do is in [FEATURES.md](FEATURES.md).
 Expected calls, tokens and cost are in [USAGE_AND_COST.md](USAGE_AND_COST.md).
@@ -94,13 +95,13 @@ grader: { type: exact, expected: "2" }
 | `llm_judge` | `rubric` | a model checks every rubric point (5 votes, majority wins) |
 
 **Writing tasks that measure what you want**
-- Prefer deterministic graders. Use `llm_judge` only for open-ended writing, and then validate it (section 7).
+- Prefer deterministic graders. Use `llm_judge` only for open-ended writing, and then validate it (section 8).
 - Ask for `{"answer": ...}` in the prompt, so formatting does not decide the score.
 - Make sure exactly one answer is correct. Re-read the prompt as a pedantic agent would; ambiguous tasks measure noise.
 - In a judge rubric, spell out what passes and what fails. "No jargon" was too vague in practice; "technical
   terms such as *Rayleigh* or *wavelength* used without a plain explanation" works.
 - To test a skill or memory, the task must be impossible without it (made-up rules, facts from an earlier session).
-- Check that the task parses: `python -m pytest worker/tests -k all_tasks_are_valid`.
+- Check that the task parses: `uv run --no-project --with-requirements worker/requirements.txt python -m pytest worker/tests -k all_tasks_are_valid`.
 
 ## 4. Add a model
 
@@ -145,7 +146,7 @@ The comparison panel lists which config settings differ and warns when more than
 Notes:
 - The model must support **tool calling** for agent tasks. On OpenRouter, check that the model lists "tools".
 - Free models (`:free`) are rate-limited. Set `MAX_CONCURRENCY=1`.
-- To change the LLM judge, set `judge_model:` to one of these entries, then re-run the judge validation (section 7).
+- To change the LLM judge, set `judge_model:` to one of these entries, then re-run the judge validation (section 8).
 - Existing configs keep the model details they were saved with. Re-save a config to pick up an edited entry.
 
 ## 5. Add a harness
@@ -223,7 +224,22 @@ def test_direct_harness(tmp_path):
     assert trace.final_answer == '{"answer": "215"}' and trace.input_tokens == 10
     assert [e["type"] for e in trace.events] == ["session_start", "user", "assistant", "session_end"]
 ```
-Run `python -m pytest worker/tests`, then one real prompt with `cli.py --harness direct "..."`.
+Run `uv run --no-project --with-requirements worker/requirements.txt python -m pytest worker/tests`, then one real prompt with `cli.py --harness direct "..."`.
+
+**A harness in 10 lines: a new prompting strategy.** When the agent loop stays the same and only the instructions
+change, subclass the baseline and override `system_prompt()`. The tool loop, error handling and trace come for free:
+```python
+# worker/harnesses/concise.py
+from harnesses.baseline import BaselineHarness
+
+
+class ConciseHarness(BaselineHarness):
+    name = "concise"
+
+    def system_prompt(self, config, tools):
+        return super().system_prompt(config, tools) + "\nUse as few tool calls as possible. Never explain, just act."
+```
+Register it (step 2 above), and compare it against `baseline` with configs that differ only in `harness`.
 
 **Wrapping an existing framework** (LangGraph, OpenAI Agents SDK, smolagents, …) follows the same pattern:
 1. Build the framework's agent from `config`, pointing its model client at `model.base_url` and `model.api_key`.
@@ -234,7 +250,140 @@ Run `python -m pytest worker/tests`, then one real prompt with `cli.py --harness
 The Hermes adapter (`worker/harnesses/hermes.py`) is a real example: it points `HERMES_HOME` at the trial's `home`
 folder, enables toolsets from the config, and translates Hermes' message list.
 
-## 6. Add a skill
+## 6. Add a tool
+
+Tools are what the agent can *do*: read and write files, run commands, save memory. A config turns tools on by
+**toolset name** (`"tools": ["file", "terminal"]`). Adding a tool touches the harness(es) and one list in the API.
+
+**First decide: should both harnesses get it?** For a comparison between harnesses (Hermes vs baseline), the answer
+is yes. Otherwise one agent has a capability the other lacks, and the difference you measure is the tool, not the
+harness. Watch out: **Hermes silently ignores a toolset name it doesn't know**, so a tool added only to the baseline
+does not fail loudly; it just makes the comparison unfair.
+
+### Recipe A, about 10 minutes: baseline only
+Use this for experiments that compare models or settings *within* the baseline harness.
+1. In `worker/harnesses/baseline.py`, in `Tools.__init__`, add a schema behind a toolset name:
+   ```python
+   if "calculator" in config.get("tools", []):
+       self.schemas.append(_tool("calculate", "Evaluate an arithmetic expression", expression="e.g. 17/100*2340"))
+   ```
+2. In `Tools.call`, handle it: `if name == "calculate": return calculate(args["expression"])`, using the safe
+   `calculate()` function from Recipe B, step 1. Return a string.
+   Raising an exception is fine: the agent sees `ERROR: ...`, and the trace marks the tool result as an error.
+3. In `api/src/catalog.ts`, add the name to `TOOLSETS = ['file', 'terminal', 'calculator']`. The config form shows a
+   checkbox for it automatically.
+
+### Recipe B, about 25 minutes: the same tool for both harnesses
+Write the tool **once**, then give it to each harness.
+
+**1. The tool, shared**, in `worker/custom_tools.py`:
+```python
+"""Tools we add ourselves, shared by every harness, so a toolset name means the same tool everywhere."""
+import ast
+import operator
+
+CALCULATE = {
+    "name": "calculate",
+    "description": "Evaluate an arithmetic expression, e.g. 17/100*2340. Numbers and + - * / % ** ( ) only.",
+    "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]},
+}
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+        ast.Mod: operator.mod, ast.Pow: operator.pow, ast.USub: operator.neg}
+
+
+def calculate(expression: str) -> str:
+    """Safe arithmetic: walks the parsed expression instead of eval(), which would run any code the model sends."""
+    def ev(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](ev(node.left), ev(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](ev(node.operand))
+        raise ValueError("only numbers and + - * / % ** ( ) are allowed")
+    return str(ev(ast.parse(expression, mode="eval").body))
+
+
+# toolset name (what a config's `tools` lists) -> [(schema, handler)]
+CUSTOM_TOOLSETS = {
+    "calculator": [(CALCULATE, lambda args: calculate(args["expression"]))],
+}
+```
+Never use `eval()` for a tool like this: the model chooses the input, so `eval` would run any code it sends.
+
+**2. Baseline**: offer every enabled custom tool, and route calls to it (in `worker/harnesses/baseline.py`):
+```python
+from custom_tools import CUSTOM_TOOLSETS
+
+# at the end of Tools.__init__
+        self.custom = {}  # tool name -> handler, for the custom toolsets this config enables
+        for toolset in config.get("tools", []):
+            for schema, handler in CUSTOM_TOOLSETS.get(toolset, []):
+                self.schemas.append({"type": "function", "function": schema})
+                self.custom[schema["name"]] = handler
+
+# at the start of Tools.call
+        if name in self.custom:
+            return self.custom[name](args)
+```
+
+**3. Hermes**: register the same tool in Hermes' own tool registry, before the agent is created (in
+`worker/harnesses/hermes.py`, call `self._register_custom_tools(config, hermes_home)` right after `from run_agent import AIAgent`):
+```python
+from custom_tools import CUSTOM_TOOLSETS
+
+    @staticmethod
+    def _register_custom_tools(config: dict, hermes_home: Path):
+        """Give Hermes the same custom tools as the baseline. Hermes hides non-core tools behind a
+        tool_search bridge by default; turn that off so the tool is offered directly, as in the baseline."""
+        enabled = [t for t in config.get("tools", []) if t in CUSTOM_TOOLSETS]
+        if not enabled:
+            return
+        from tools.registry import registry  # pyright: ignore[reportMissingImports]
+        for toolset in enabled:
+            for schema, handler in CUSTOM_TOOLSETS[toolset]:
+                registry.register(name=schema["name"], toolset=toolset, schema=schema,
+                                  handler=lambda args, _h=handler, **kw: _h(args))
+        (hermes_home / "config.yaml").write_text('tools:\n  tool_search:\n    enabled: "off"\n')
+```
+Two Hermes details, both verified:
+- **Registering is enough.** The toolset name then works in `enabled_toolsets`; no Hermes code changes are needed.
+  Each trial is its own process, so registering again per trial is safe.
+- **Tool search.** Hermes normally offers only its core tools directly, and hides others behind three bridge tools
+  (`tool_search`, `tool_describe`, `tool_call`) that the agent must use to find them. Turning that off (the
+  `config.yaml` written above) offers the new tool directly, as the baseline does. Side effect: one built-in tool
+  that Hermes normally defers, `process_manage` (part of `terminal`), is then offered directly too. Keeping tool
+  search on is also a valid experiment, but it is a different harness behaviour, so say which one you ran.
+
+**4. API**: add the toolset name to `TOOLSETS` in `api/src/catalog.ts`, then restart (or `docker compose up --build`).
+
+**5. A task that needs it**, e.g. `tasks/calc-01.yaml`, so a config with and without the tool can differ.
+
+**6. Test it without a model** (`worker/tests/test_worker.py`):
+```python
+def test_calculator_tool_in_baseline(tmp_path):
+    from custom_tools import calculate
+    assert calculate("17/100*2340") == "397.8"
+    with pytest.raises(ValueError):
+        calculate("__import__('os').system('ls')")     # not arithmetic: refused, never executed
+    h = FakeBaseline([reply(tool_calls=[("calculate", {"expression": "17/100*2340"})]), reply('{"answer": "398"}')])
+    trace = h.run({"prompt": "17% of 2340?"}, {"tools": ["calculator"]}, MODEL, *dirs(tmp_path))
+    assert "calculate" in trace.available_tools
+    result = [e for e in trace.events if e["type"] == "tool_result"][0]
+    assert result["output"] == "397.8" and not result["error"]
+```
+Then run the real thing in both harnesses, and check the trajectory shows a `TOOL CALL · calculate`:
+`./scripts/run-local.sh cli --harness hermes --tools calculator --task arith-02` (and the same with `--harness baseline`).
+
+**Rules for any tool**
+- Keep it **inside the workspace**: file tools must refuse paths outside it (see `Tools._path`), and commands run with
+  `cwd` set to the workspace.
+- Return **text**, and keep it short: long outputs fill the context window, so the baseline cuts tool output at 4,000 characters.
+- If the tool changes state the grader checks, such as files, make sure it writes to the workspace, because that is what graders look at.
+- Record anything worth seeing in the trajectory: memory tools, for example, add `memory_read` / `memory_write` events.
+
+## 7. Add a skill
 
 Create `skills/<name>/SKILL.md`:
 ```markdown
@@ -249,7 +398,7 @@ It appears in the config form immediately. Hermes gets a private copy of each en
 baseline harness lists enabled skills in its system prompt and loads them with a `read_skill` tool. Edits Hermes
 makes to a skill during a trial are thrown away.
 
-## 7. Validate the LLM judge
+## 8. Validate the LLM judge
 
 Before trusting a task graded by `llm_judge`, check the judge against human labels:
 
@@ -264,7 +413,7 @@ Before trusting a task graded by `llm_judge`, check the judge against human labe
 4. Accept the judge if kappa ≥ 0.8, there is at most 1 false pass, and there are 0 unstable items. Otherwise tighten
    the rubric and run it again.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
@@ -274,4 +423,5 @@ Before trusting a task graded by `llm_judge`, check the judge against human labe
 | A config stops after a few trials, with the trials "stopped" | Circuit breaker: its first 3 trials all errored | Open one errored trial to see the message |
 | `service "evals" is not running` | `docker compose exec` needs a running container | `docker compose up -d`, or use `docker compose run --rm evals ...` |
 | Every answer fails exact match | The model ignores the JSON format | Open a trial: the grader reasoning shows `(no JSON found, used whole reply)` |
+| No network, or OpenRouter is down, during a demo | Nothing on your side | `python3 scripts/fake_model_server.py` and the `offline-fake` model in `models.yaml`. Same pipeline, canned answers |
 | Editor: `Import "run_agent" could not be resolved` | Hermes lives in its own virtualenv | Harmless. Select `~/hermes-agent/.venv` as the interpreter to clear it |
