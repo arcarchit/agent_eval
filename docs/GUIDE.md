@@ -100,7 +100,7 @@ grader: { type: exact, expected: "2" }
 - In a judge rubric, spell out what passes and what fails. "No jargon" was too vague in practice; "technical
   terms such as *Rayleigh* or *wavelength* used without a plain explanation" works.
 - To test a skill or memory, the task must be impossible without it (made-up rules, facts from an earlier session).
-- Check that the task parses: `python -m pytest worker/tests -k all_tasks_are_valid`.
+- Check that the task parses: `uv run --no-project --with-requirements worker/requirements.txt python -m pytest worker/tests -k all_tasks_are_valid`.
 
 ## 4. Add a model
 
@@ -223,7 +223,7 @@ def test_direct_harness(tmp_path):
     assert trace.final_answer == '{"answer": "215"}' and trace.input_tokens == 10
     assert [e["type"] for e in trace.events] == ["session_start", "user", "assistant", "session_end"]
 ```
-Run `python -m pytest worker/tests`, then one real prompt with `cli.py --harness direct "..."`.
+Run `uv run --no-project --with-requirements worker/requirements.txt python -m pytest worker/tests`, then one real prompt with `cli.py --harness direct "..."`.
 
 **A harness in 10 lines: a new prompting strategy.** When the agent loop stays the same and only the instructions
 change, subclass the baseline and override `system_prompt()`. The tool loop, error handling and trace come for free:

@@ -82,7 +82,7 @@ def test_planner_adds_instructions(tmp_path):
     assert trace.final_answer == '{"answer": "done"}'
 ```
 **Run it:**
-1. `python -m pytest worker/tests -k planner`
+1. `uv run --no-project --with-requirements worker/requirements.txt python -m pytest worker/tests -k planner` (one command, no setup; plain `python`/`pytest` are not installed on macOS)
 2. `./scripts/run-local.sh cli --harness planner --model <m> --task code-01`
 3. Restart the app; it rebuilds the API with the new list.
 4. In the UI: create `planner-<m>` and `baseline-<m>` configs that are identical except for the harness, then run
